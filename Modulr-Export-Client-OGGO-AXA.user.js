@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Modulr → Export Client (OGGO & AXA)
 // @namespace    https://github.com/BiggerThanTheMall/tampermonkey-ltoa
-// @version      4.10.2
+// @version      4.10.3
 // @description  Exporte automatiquement un client de Modulr vers OGGO Data ou AXA (Particulier & Entreprise)
 // @author       LTOA
 // @match        https://courtage.modulr.fr/fr/scripts/clients/clients_card.php*
@@ -279,7 +279,7 @@
     function ltoaLines(node) {
         if (!node) return [];
         const copy = node.cloneNode(true);
-        copy.querySelectorAll('script,style,textarea,input,button,select,[hidden],.hidden,.ui_copy_button,.contact_line_copy,.modulr-addr-btns,.modulr-age-badge').forEach(el => el.remove());
+        copy.querySelectorAll('script,style,textarea,input,button,select,[hidden],.hidden,.ui_copy_button,.contact_line_copy,.modulr-addr-btns,.modulr-age-badge,#export-btn-container,#export-btn,#export-dropdown').forEach(el => el.remove());
         copy.querySelectorAll('br').forEach(el => el.replaceWith('\n'));
         copy.querySelectorAll('div,p,li').forEach(el => { el.prepend('\n'); el.append('\n'); });
         return copy.textContent.split(/\r?\n/).map(s => s.replace(/\s+/g,' ').trim()).filter(Boolean);
@@ -288,6 +288,10 @@
     function ltoaAddress(node) {
         const lines = ltoaLines(node);
         if (/^france$/i.test(lines.at(-1) || '')) lines.pop();
+        // Certaines adresses séparent la commune du code par un saut de ligne.
+        if (/^\d{5}$/.test(lines.at(-2) || '') && /^[\p{L}][\p{L} .’'()-]*(?:\s+CEDEX\s*\d*)?$/iu.test(lines.at(-1) || '')) {
+            lines.splice(-2,2,lines.slice(-2).join(' '));
+        }
         const matches = lines.map(s => s.match(/^(\d{5})\s+(.+)$/u)).filter(Boolean);
         const postal = matches.length === 1 && matches[0][0] === lines.at(-1) &&
             /[\p{L}]/u.test(matches[0][2]) ? matches[0] : null;
