@@ -1,11 +1,10 @@
 // ==UserScript==
 // @name         Modulr → Export Client (OGGO & AXA)
 // @namespace    https://github.com/BiggerThanTheMall/tampermonkey-ltoa
-// @version      4.10.3
-// @description  Exporte automatiquement un client de Modulr vers OGGO Data ou AXA (Particulier & Entreprise)
+// @version      4.11.0
+// @description  Export AXA depuis les coordonnées du client. L’ancien connecteur OGGO reste désactivé.
 // @author       LTOA
 // @match        https://courtage.modulr.fr/fr/scripts/clients/clients_card.php*
-// @match        https://avenirprevoyanceetpatrimoine.oggo-data.net/admin/insurance/contacts/add*
 // @match        https://inaxa.axa-courtage.fr/Pages/Accueil.aspx*
 // @match        https://aiguilleur.axa-courtage.fr/iard/menu*
 // @match        https://xnet.axa-courtage.fr/iard/*
@@ -20,6 +19,9 @@
 
 (function() {
     'use strict';
+    // Le nom et le namespace historiques permettent la mise à jour sur place.
+    // Code OGGO conservé à titre d’archive, sans route, commande ni appel.
+    const OGGO_ENABLED = false;
 
     // ============================================
     // MAPPINGS
@@ -192,90 +194,27 @@
     // ============================================
     if (window.location.hostname === 'courtage.modulr.fr' && window.location.pathname.includes('clients_card.php')) {
 
-        console.log('[Export Client] Script v4.10 chargé sur Modulr');
-
-        // *** FONCTION MODIFIÉE v4.10 : Détecter si c'est une entreprise ***
-        // LOGIQUE : Si on trouve Prénom, Date de naissance, ou Civilité particulier → PARTICULIER
-        // Même si rattaché à une entreprise !
+        function mainFields() {
+            const root=document.querySelector('.entity_info_block_0') || document;
+            return [...root.querySelectorAll('.car_template_field,.card_template_field')].filter(e=>
+                !e.closest('#related_clients,#clients_users_and_contacts,.client_association_sub_tab,span.hidden,.icons_cell,.modulr-dirigeant-age-section'));
+        }
         function isEnterprise() {
-            const fields = document.querySelectorAll('.car_template_field');
-            let hasRaisonSociale = false;
-            let hasSiret = false;
-            let hasParticulierField = false;
-
-            for (const field of fields) {
-                const label = field.querySelector('p.normal_fade');
-                if (label) {
-                    const labelText = label.textContent.trim();
-                    const value = field.querySelector('p.medium_margin_bottom');
-                    const valueText = value ? value.textContent.trim() : '';
-                    const hasValue = valueText && !valueText.includes('Non renseigné');
-
-                    // Champs ENTREPRISE
-                    if (labelText === 'Raison sociale' && hasValue) {
-                        hasRaisonSociale = true;
-                        console.log('[Export Client] Détection: Raison sociale trouvée →', valueText);
-                    }
-                    if (labelText === 'SIREN/SIRET' && hasValue) {
-                        hasSiret = true;
-                        console.log('[Export Client] Détection: SIRET trouvé →', valueText);
-                    }
-
-                    // Champs PARTICULIER
-                    if (labelText === 'Prénom' && hasValue) {
-                        hasParticulierField = true;
-                        console.log('[Export Client] Détection: Prénom trouvé →', valueText);
-                    }
-                    if (labelText === 'Date de naissance' && hasValue) {
-                        hasParticulierField = true;
-                        console.log('[Export Client] Détection: Date de naissance trouvée →', valueText);
-                    }
-                    if (labelText === 'Civilité' && hasValue) {
-                        const civText = valueText.toLowerCase();
-                        if (civText.includes('m.') || civText.includes('mme') || civText.includes('mlle') ||
-                            civText.includes('monsieur') || civText.includes('madame') || civText.includes('mademoiselle') ||
-                            civText.includes('dr') || civText.includes('me') || civText.includes('docteur') || civText.includes('maître')) {
-                            hasParticulierField = true;
-                            console.log('[Export Client] Détection: Civilité particulier trouvée →', valueText);
-                        }
-                    }
-                }
+            let company=false,individual=false;
+            for(const field of mainFields()){
+                const key=field.querySelector('p.normal_fade')?.textContent.trim();
+                const value=field.querySelector('p.medium_margin_bottom:not(.normal_fade):not(.value_no_info)');
+                const text=ltoaLines(value).join(' ');
+                if(!text || /non renseigné/i.test(text))continue;
+                if (/^(?:Raison sociale|SIREN\s*\/\s*SIRET|SIRET)$/i.test(key)) company=true;
+                if (/^(?:Prénom|Date de naissance)$/i.test(key) ||
+                    (key==='Civilité' && /^(?:m\.?|mme|mlle|monsieur|madame|mademoiselle|dr|me|docteur|maître)$/i.test(text))) individual=true;
             }
-
-            // Vérifier aussi la civilité dans le titre de la page
-            const pageTitle = document.querySelector('.client_name, h1, .page_title');
-            if (pageTitle) {
-                const titleText = pageTitle.textContent.trim();
-                if (/^(M\.|Mme|Mlle|Dr|Me)\s/.test(titleText)) {
-                    hasParticulierField = true;
-                    console.log('[Export Client] Détection: Civilité particulier dans le titre →', titleText);
-                }
-            }
-
-            // DÉCISION FINALE
-            if (hasParticulierField) {
-                console.log('[Export Client] ═══════════════════════════════════════');
-                console.log('[Export Client] DÉCISION FINALE: PARTICULIER');
-                console.log('[Export Client] (champs particulier détectés)');
-                console.log('[Export Client] ═══════════════════════════════════════');
-                return false;
-            }
-
-            if (hasRaisonSociale || hasSiret) {
-                console.log('[Export Client] ═══════════════════════════════════════');
-                console.log('[Export Client] DÉCISION FINALE: ENTREPRISE');
-                console.log('[Export Client] (raison sociale/SIRET sans champs particulier)');
-                console.log('[Export Client] ═══════════════════════════════════════');
-                return true;
-            }
-
-            console.log('[Export Client] ═══════════════════════════════════════');
-            console.log('[Export Client] DÉCISION FINALE: PARTICULIER (par défaut)');
-            console.log('[Export Client] ═══════════════════════════════════════');
-            return false;
+            const card=ltoaClientCard(document);
+            if(card?.querySelector('.vcard_company_name') && !card.querySelector('.vcard_name'))return true;
+            return company && !individual;
         }
 
-    // Work on a clone, including when the page was parsed with DOMParser.
     function ltoaLines(node) {
         if (!node) return [];
         const copy = node.cloneNode(true);
@@ -332,7 +271,7 @@
             };
 
             const identifiers = new Set();
-            const fields = document.querySelectorAll('.car_template_field,.card_template_field');
+            const fields = typeof mainFields==='function' ? mainFields() : document.querySelectorAll('.car_template_field,.card_template_field');
             fields.forEach(field => {
                 if (field.closest('#related_clients,#clients_users_and_contacts,.client_association_sub_tab,span.hidden,.icons_cell')) return;
                 const label = field.querySelector('p.normal_fade');
@@ -346,7 +285,7 @@
                         data.raisonSociale = valueText;
                     }
 
-                    if (labelText === 'SIREN/SIRET' && valueText) {
+                    if (/^(?:SIREN\s*\/\s*SIRET|SIRET)$/i.test(labelText) && valueText) {
                         identifiers.add(valueText.replace(/\s/g, ''));
                     }
 
@@ -382,11 +321,20 @@
             iframe.style.height = '1px';
             iframe.src = `https://courtage.modulr.fr/fr/scripts/clients/clients_manage.php?client_id=${clientId}&mode=update`;
 
-            document.body.appendChild(iframe);
-
+            const watchdog=setTimeout(()=>{
+                iframe.remove();
+                alert('Délai dépassé. Aucune donnée transmise à AXA.');
+            },15000);
             iframe.onload = function() {
+                if(!iframe.isConnected)return;
+                clearTimeout(watchdog);
                 try {
                     const doc = iframe.contentDocument || iframe.contentWindow.document;
+                    const src = new URL(doc.location.href);
+                    if (src.origin!==location.origin || !src.pathname.endsWith('/clients_manage.php') ||
+                        src.searchParams.get('client_id')!==clientId || new URL(location.href).searchParams.get('id')!==clientId) {
+                        throw Error('Fiche inattendue');
+                    }
 
                     const data = {
                         clientType: 'particular',
@@ -396,7 +344,7 @@
                         lastName: doc.querySelector('input[name="client[last_name]"]')?.value || '',
                         company: doc.querySelector('input[name="client[company]"]')?.value || '',
                         address1: doc.querySelector('input[name="client[address_1]"]')?.value || '',
-                        address2: doc.querySelector('input[name="client[address_2]"]')?.value || '',
+                        address2: ['address_2','address_3'].map(k=>doc.querySelector('input[name="client['+k+']"]')?.value.trim()).filter(Boolean).join(' '),
                         postalCode: doc.querySelector('input[name="client[postal_code]"]')?.value || '',
                         city: doc.querySelector('input[name="client[city]"]')?.value || '',
                         mobilePhone: doc.querySelector('input[name="client[mobile_phone]"]')?.value || '',
@@ -412,7 +360,10 @@
                         birthDate: doc.querySelector('input[name="client[birth_date]"]')?.value || ''
                     };
 
-                    console.log('[Export Client] Données récupérées depuis manage:', data);
+                    if(!data.lastName.trim() || !data.firstName.trim() || !data.address1.trim() ||
+                        !/^\d{5}$/.test(data.postalCode) || !data.city.trim()) {
+                        throw Error('Identité ou adresse incomplète');
+                    }
 
                     if (iframe.parentNode) {
                         document.body.removeChild(iframe);
@@ -429,12 +380,14 @@
             };
 
             iframe.onerror = function() {
+                clearTimeout(watchdog);
                 console.error('[Export Client] Erreur de chargement');
                 alert('Impossible de charger les données du client');
                 if (iframe.parentNode) {
                     document.body.removeChild(iframe);
                 }
             };
+            document.body.appendChild(iframe);
         }
 
         // Fonction pour récupérer les données supplémentaires depuis la page card
@@ -445,38 +398,18 @@
                 csp: ''
             };
 
-            const allParagraphs = document.querySelectorAll('p.no_margin');
-            allParagraphs.forEach(p => {
-                const text = p.textContent.trim().toLowerCase();
-                if (familyStatusMap[text] || text.includes('marié') || text.includes('célibataire') ||
-                    text.includes('divorcé') || text.includes('veuf') || text.includes('pacsé') ||
-                    text.includes('concubin') || text.includes('séparé')) {
-                    data.familyStatus = p.textContent.trim();
-                }
-            });
-
-            const fieldDivs = document.querySelectorAll('.car_template_field');
-            fieldDivs.forEach(div => {
-                const label = div.querySelector('p.no_margin.normal_fade');
-                if (label && label.textContent.trim() === 'Date de naissance') {
-                    const valueP = div.querySelector('p.no_margin.medium_margin_bottom');
-                    if (valueP) {
-                        const text = valueP.childNodes[0]?.textContent || valueP.textContent;
-                        const dateMatch = text.match(/(\d{2}\/\d{2}\/\d{4})/);
-                        if (dateMatch) {
-                            data.birthDateDisplay = dateMatch[1];
-                            console.log('[Export Client] Date de naissance trouvée:', data.birthDateDisplay);
-                        }
-                    }
-                }
-            });
-
-            console.log('[Export Client] Données card page:', data);
+            for(const field of mainFields()){
+                const label=field.querySelector('p.normal_fade')?.textContent.trim();
+                const value=ltoaLines(field.querySelector('p.medium_margin_bottom:not(.normal_fade):not(.value_no_info)')).join(' ');
+                if(label==='Situation matrimoniale') data.familyStatus=value;
+                if(label==='Date de naissance')data.birthDateDisplay=value.match(/\d{2}\/\d{2}\/\d{4}/)?.[0]||'';
+            }
             return data;
         }
 
         // Fonction d'export vers OGGO
         function exportToOggo() {
+            if (!OGGO_ENABLED) return;
             const urlParams = new URLSearchParams(window.location.search);
             const clientId = urlParams.get('id');
 
@@ -511,7 +444,11 @@
                 return;
             }
 
-            console.log('[Export Client] Démarrage export AXA pour client ID:', clientId);
+            if(!/^[1-9]\d*$/.test(clientId) || urlParams.getAll('id').length!==1)return;
+            const previous=Number(GM_getValue('axa_import_timestamp','0'));
+            if(previous && (Date.now()-previous)<120000 && GM_getValue('axa_import_data','')) {
+                return alert('Un export AXA est déjà en cours. Terminez-le avant de recommencer.');
+            }
 
             const isEnterpriseClient = isEnterprise();
             console.log('[Export Client] Type détecté:', isEnterpriseClient ? 'ENTREPRISE' : 'PARTICULIER');
@@ -534,6 +471,7 @@
                 const newWindow = window.open('https://inaxa.axa-courtage.fr/Pages/Accueil.aspx', '_blank');
 
                 if (!newWindow) {
+                    for (const k of ['data','step','timestamp']) GM_deleteValue('axa_import_'+k);
                     alert('⚠️ Impossible d\'ouvrir AXA.\nVeuillez autoriser les pop-ups pour ce site.');
                 }
             } else {
@@ -547,72 +485,85 @@
                     GM_setValue('axa_import_timestamp', Date.now().toString());
                     GM_setValue('axa_import_step', 'start');
 
-                    console.log('[Export Client] Données AXA particulier stockées:', data);
+
 
                     const newWindow = window.open('https://inaxa.axa-courtage.fr/Pages/Accueil.aspx', '_blank');
 
                     if (!newWindow) {
+                        for (const k of ['data','step','timestamp']) GM_deleteValue('axa_import_'+k);
                         alert('⚠️ Impossible d\'ouvrir AXA.\nVeuillez autoriser les pop-ups pour ce site.');
                     }
                 });
             }
         }
 
-        // Ajouter le bouton avec menu déroulant
         function addExportButton() {
-            if (!new URL(location.href).searchParams.has('id') || document.getElementById('export-btn-container')) return;
-            const title = document.querySelector('.client_name,h1.page_title,.page_title,h1');
-            if (!title) return;
-            const container = document.createElement('span');
-            container.id = 'export-btn-container';
-            container.style.cssText = 'display:inline-flex;position:relative;margin-inline-start:10px;vertical-align:middle;font-weight:400;font-size:13px';
-            const btn = document.createElement('button');
-            btn.id = 'export-btn';
-            btn.type = 'button';
-            btn.className = 'ui_button';
-            btn.setAttribute('aria-expanded','false');
-            btn.setAttribute('aria-controls','export-dropdown');
-            btn.innerHTML = '<span class="fa fa-upload" aria-hidden="true"></span>Exporter<span class="fa fa-caret-down" aria-hidden="true"></span>';
-            const dropdown = document.createElement('span');
-            dropdown.id = 'export-dropdown';
-            dropdown.style.cssText = 'position:absolute;inset-block-start:calc(100% + 4px);inset-inline-end:0;display:none;background:var(--mdr-color-surface,#fff);border:1px solid var(--mdr-color-border,#d2dae0);border-radius:var(--mdr-radius-md,8px);padding:4px;box-shadow:0 6px 16px #131f2e24;z-index:101;min-width:132px';
-            function toggle(open) {
-                dropdown.style.display = open ? 'grid' : 'none';
-                btn.setAttribute('aria-expanded',String(open));
-            }
-            for (const [label,action] of [['OGGO Data',exportToOggo],['AXA',exportToAxa]]) {
-                const item = document.createElement('button');
-                item.type = 'button';
-                item.className = 'ui_button';
-                item.style.cssText='justify-content:flex-start;border:0;width:100%';
-                item.textContent = label;
-                item.onclick = event => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    toggle(false);
-                    action();
+            const client=new URL(location.href).searchParams.get('id');
+            const actions=[...document.querySelectorAll('.card_template_section .right > button,.card_template_section .right > a')].filter(a=>
+                !a.closest('#related_clients,#clients_users_and_contacts,.client_association_sub_tab,span.hidden,.icons_cell,[hidden]') &&
+                /^archiver le client$/i.test(a.textContent.trim().replace(/\s+/g,' ')));
+            const archive=actions.length===1 ? actions[0] : null;
+            const old=document.getElementById('ltoa-axa-export');
+            if(!archive || !/^[1-9]\d*$/.test(client||'')){old?.remove();return;}
+            if(old?.previousElementSibling===archive && old.dataset.client===client)return;
+            old?.remove();
+            const btn=document.createElement('button');
+            btn.id='ltoa-axa-export';
+            btn.type='button';
+            btn.className='ui_button';
+            btn.dataset.client=client;
+            btn.setAttribute('aria-label','Exporter vers AXA');
+            btn.title='Exporter vers AXA';
+            btn.style.cssText='display:inline-flex;align-items:center;justify-content:center;gap:6px;vertical-align:middle;box-sizing:border-box;min-height:var(--button-height,33px);padding-inline:11px;margin-inline:0 6px;font-weight:600;white-space:nowrap';
+            btn.innerHTML='<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4 10 14M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/></svg>AXA';
+            btn.onclick=e=>{
+                e.preventDefault();e.stopPropagation();
+                if(!btn.isConnected || btn.previousElementSibling!==archive ||
+                   new URL(location.href).searchParams.get('id')!==client || document.querySelector('#ltoa-axa-review'))return;
+                const modal=document.createElement('dialog');
+                if(typeof modal.showModal!=='function')return alert('Vérification AXA indisponible. Aucun export.');
+                modal.id='ltoa-axa-review';
+                modal.setAttribute('aria-labelledby','ltoa-axa-title');
+                modal.style.cssText='color:var(--mdr-color-text,#131f2e);background:var(--mdr-color-surface,#fff);padding:22px;border:1px solid var(--mdr-color-border,#d2dae0);border-radius:var(--mdr-radius-lg,12px);max-width:min(400px,92vw);box-sizing:border-box;box-shadow:0 8px 32px #131f2e24;font:inherit';
+                modal.innerHTML='<h2 id="ltoa-axa-title" style="font-size:18px;margin:0 0 10px">Exporter vers AXA</h2><strong></strong><p style="margin:10px 0 18px">AXA recherchera ce client. Si la fiche est absente, le script peut la créer.</p><div style="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px"><button type="button" class="ui_button" autofocus>Annuler</button><button type="button" class="ui_button" style="background:var(--mdr-color-primary,#516f83);color:white">Continuer vers AXA</button></div>';
+                const readName=()=>ltoaLines(ltoaClientCard(document)?.querySelector('.vcard_name,.vcard_company_name')).join(' ');
+                const name=readName();
+                modal.querySelector('strong').textContent=(name? name+' · ':'')+'Fiche n° '+client;
+                const [cancel,send]=modal.querySelectorAll('button');
+                const close=()=>{modal.remove();btn.focus?.({preventScroll:true});};
+                cancel.onclick=close;
+                modal.addEventListener('close',close,{once:true});
+                send.onclick=()=>{
+                    if(!modal.isConnected || send.disabled)return;
+                    send.disabled=true;
+                    close();
+                    if(!btn.isConnected || btn.previousElementSibling!==archive || readName()!==name ||
+                       new URL(location.href).searchParams.get('id')!==client)return alert('La fiche a changé. Aucun export.');
+                    exportToAxa();
                 };
-                dropdown.append(item);
-            }
-            btn.onclick = e => { e.preventDefault(); e.stopPropagation(); toggle(dropdown.style.display === 'none'); };
-            document.addEventListener('click',e=>{ if (!container.contains(e.target)) toggle(false); });
-            container.addEventListener('keydown',e=>{ if (e.key === 'Escape') { toggle(false); btn.focus(); } });
-            container.addEventListener('focusout',e=>{ if (e.relatedTarget && !container.contains(e.relatedTarget)) toggle(false); });
-            container.append(btn,dropdown);
-            title.after(container);
+                document.body.append(modal);
+                modal.showModal();
+            };
+            archive.after(btn);
         }
-
-        if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', addExportButton);
-        } else {
+        function watchExport(){
+            let queued=false;
+            const observer=new MutationObserver(()=>{
+                if(queued)return;
+                queued=true;
+                setTimeout(()=>{queued=false;addExportButton();},100);
+            });
+            observer.observe(document.body,{childList:true,subtree:true});
             addExportButton();
         }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',watchExport,{once:true});
+        else watchExport();
     }
 
     // ============================================
     // PARTIE 2 : CODE POUR OGGO (remplissage auto)
     // ============================================
-    if (window.location.hostname === 'avenirprevoyanceetpatrimoine.oggo-data.net' &&
+    if (OGGO_ENABLED && window.location.hostname === 'avenirprevoyanceetpatrimoine.oggo-data.net' &&
         window.location.pathname.includes('/admin/insurance/contacts/add')) {
 
         console.log('[Export Client] Script chargé sur OGGO');
