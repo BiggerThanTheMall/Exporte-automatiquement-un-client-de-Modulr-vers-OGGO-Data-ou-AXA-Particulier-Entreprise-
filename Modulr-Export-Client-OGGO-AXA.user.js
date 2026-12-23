@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Modulr → Export Client (OGGO & AXA)
 // @namespace    https://github.com/BiggerThanTheMall/tampermonkey-ltoa
-// @version      4.10.1
+// @version      4.10.2
 // @description  Exporte automatiquement un client de Modulr vers OGGO Data ou AXA (Particulier & Entreprise)
 // @author       LTOA
 // @match        https://courtage.modulr.fr/fr/scripts/clients/clients_card.php*
@@ -275,6 +275,45 @@
             return false;
         }
 
+    // Work on a clone, including when the page was parsed with DOMParser.
+    function ltoaLines(node) {
+        if (!node) return [];
+        const copy = node.cloneNode(true);
+        copy.querySelectorAll('script,style,textarea,input,button,select,[hidden],.hidden,.ui_copy_button,.contact_line_copy,.modulr-addr-btns,.modulr-age-badge').forEach(el => el.remove());
+        copy.querySelectorAll('br').forEach(el => el.replaceWith('\n'));
+        copy.querySelectorAll('div,p,li').forEach(el => { el.prepend('\n'); el.append('\n'); });
+        return copy.textContent.split(/\r?\n/).map(s => s.replace(/\s+/g,' ').trim()).filter(Boolean);
+    }
+
+    function ltoaAddress(node) {
+        const lines = ltoaLines(node);
+        if (/^france$/i.test(lines.at(-1) || '')) lines.pop();
+        const matches = lines.map(s => s.match(/^(\d{5})\s+(.+)$/u)).filter(Boolean);
+        const postal = matches.length === 1 && matches[0][0] === lines.at(-1) &&
+            /[\p{L}]/u.test(matches[0][2]) ? matches[0] : null;
+        return {
+            full: lines.join(', '), streets: postal ? lines.slice(0,-1) : [],
+            cp: postal?.[1] || '', city: postal?.[2] || ''
+        };
+    }
+
+    // Contact previews and related cards can repeat the primary card's IDs.
+    function ltoaClientCard(doc) {
+        const cards = [...doc.querySelectorAll('.vcard')].filter(n =>
+            !n.closest('#clients_users_and_contacts,#related_clients,.client_association_sub_tab,span.hidden,.icons_cell'));
+        const main = cards.filter(n => n.closest('.entity_info_block_0'));
+        return (main.length ? main : cards).length === 1 ? (main[0] || cards[0]) : null;
+    }
+
+    function ltoaPrimaryAddress(doc) {
+        const card = ltoaClientCard(doc);
+        if (!card && doc.querySelector('.vcard')) return ltoaAddress(null);
+        const scope = card || doc;
+        const main = scope.querySelectorAll('[id="address_block_1"] .address_block_content');
+        const nodes = main.length ? main : scope.querySelectorAll('.address_block_content');
+        return ltoaAddress(nodes.length === 1 ? nodes[0] : null);
+    }
+
         // *** FONCTION : Récupérer les données entreprise depuis la page card ***
         function getEnterpriseDataFromPage() {
             const data = {
@@ -288,58 +327,42 @@
                 telephone: ''
             };
 
-            const fields = document.querySelectorAll('.car_template_field');
+            const identifiers = new Set();
+            const fields = document.querySelectorAll('.car_template_field,.card_template_field');
             fields.forEach(field => {
+                if (field.closest('#related_clients,#clients_users_and_contacts,.client_association_sub_tab,span.hidden,.icons_cell')) return;
                 const label = field.querySelector('p.normal_fade');
-                const value = field.querySelector('p.medium_margin_bottom');
+                const value = field.querySelector('p.medium_margin_bottom:not(.normal_fade)');
 
                 if (label && value) {
                     const labelText = label.textContent.trim();
-                    const valueText = value.textContent.trim();
+                    const valueText = ltoaLines(value).join(' ');
 
                     if (labelText === 'Raison sociale' && valueText) {
                         data.raisonSociale = valueText;
-                        console.log('[Export Client] Raison sociale:', valueText);
                     }
 
                     if (labelText === 'SIREN/SIRET' && valueText) {
-                        data.siret = valueText.replace(/\s/g, '');
-                        console.log('[Export Client] SIRET:', valueText, '→', data.siret);
+                        identifiers.add(valueText.replace(/\s/g, ''));
                     }
 
                     if (labelText === 'Forme juridique' && valueText && !valueText.includes('Non renseigné')) {
                         data.formeJuridique = valueText;
-                        console.log('[Export Client] Forme juridique:', valueText);
                     }
                 }
             });
 
-            const addressBlock = document.querySelector('.address_block_content');
-            if (addressBlock) {
-                const addressLines = addressBlock.innerHTML.split('<br>').map(line => {
-                    const temp = document.createElement('div');
-                    temp.innerHTML = line;
-                    return temp.textContent.trim();
-                }).filter(line => line);
+            const address = ltoaPrimaryAddress(document);
+            data.adresse = address.streets.join(', ');
+            data.codePostal = address.cp;
+            data.ville = address.city;
+            data.siret = identifiers.size === 1 ? [...identifiers][0] : '';
 
-                if (addressLines.length >= 1) {
-                    data.adresse = addressLines[0];
-                }
-                if (addressLines.length >= 2) {
-                    const cpVille = addressLines[1].match(/^(\d{5})\s+(.+)$/);
-                    if (cpVille) {
-                        data.codePostal = cpVille[1];
-                        data.ville = cpVille[2];
-                    }
-                }
-            }
-
-            const phoneLink = document.querySelector('.vcard_bottom_line a[href^="tel:"]');
+            const phoneLink = ltoaClientCard(document)?.querySelector('.vcard_bottom_line a[href^="tel:"]');
             if (phoneLink) {
                 data.telephone = phoneLink.textContent.trim().replace(/\s/g, '');
             }
 
-            console.log('[Export Client] Données entreprise complètes:', data);
             return data;
         }
 
@@ -491,6 +514,12 @@
 
             if (isEnterpriseClient) {
                 const data = getEnterpriseDataFromPage();
+                if (!/^\d{14}$/.test(data.siret) || !data.raisonSociale || /non renseigné/i.test(data.raisonSociale)) {
+                    return alert("Export AXA interrompu. Vérifiez la raison sociale et le SIRET à 14 chiffres.");
+                }
+                if (!data.adresse || !data.codePostal || !data.ville || data.adresse.length > 36) {
+                    return alert("Export AXA interrompu. Vérifiez le code postal, la ville et la rue avec ses compléments (36 caractères maximum).");
+                }
 
                 GM_setValue('axa_import_data', JSON.stringify(data));
                 GM_setValue('axa_import_timestamp', Date.now().toString());
@@ -527,130 +556,46 @@
 
         // Ajouter le bouton avec menu déroulant
         function addExportButton() {
-            const urlParams = new URLSearchParams(window.location.search);
-            if (!urlParams.has('id')) {
-                console.log('[Export Client] Pas d\'ID client');
-                return;
-            }
-
-            console.log('[Export Client] Ajout du bouton...');
-
-            const clientNameElement = document.querySelector('.client_name, h1, .page_title');
-
-            const container = document.createElement('div');
+            if (!new URL(location.href).searchParams.has('id') || document.getElementById('export-btn-container')) return;
+            const title = document.querySelector('.client_name,h1.page_title,.page_title,h1');
+            if (!title) return;
+            const container = document.createElement('span');
             container.id = 'export-btn-container';
-            container.style.cssText = 'display: inline-block; position: relative; margin-left: 15px; vertical-align: middle;';
-
-            const btn = document.createElement('a');
+            container.style.cssText = 'display:inline-flex;position:relative;margin-inline-start:10px;vertical-align:middle;font-weight:400;font-size:13px';
+            const btn = document.createElement('button');
             btn.id = 'export-btn';
-            btn.href = '#';
-            btn.style.cssText = 'background: #688396; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; display: inline-flex; align-items: center; font-size: 14px; transition: background 0.3s ease; cursor: pointer;';
-            btn.innerHTML = '<span class="fa fa-upload" style="margin-right: 6px; color: white;"></span>Exporter <span class="fa fa-caret-down" style="margin-left: 6px; color: white;"></span>';
-
-            btn.onmouseover = () => btn.style.background = '#5e7687';
-            btn.onmouseout = () => {
-                if (!dropdown.classList.contains('open')) {
-                    btn.style.background = '#688396';
-                }
-            };
-
-            const dropdown = document.createElement('div');
+            btn.type = 'button';
+            btn.className = 'ui_button';
+            btn.setAttribute('aria-expanded','false');
+            btn.setAttribute('aria-controls','export-dropdown');
+            btn.innerHTML = '<span class="fa fa-upload" aria-hidden="true"></span>Exporter<span class="fa fa-caret-down" aria-hidden="true"></span>';
+            const dropdown = document.createElement('span');
             dropdown.id = 'export-dropdown';
-            dropdown.style.cssText = 'position: absolute; top: 100%; left: 0; background: white; border: 1px solid #ddd; border-radius: 4px; box-shadow: 0 2px 10px rgba(0,0,0,0.15); display: none; min-width: 120px; z-index: 10000; margin-top: 4px; overflow: hidden;';
-
-            const oggoOption = document.createElement('a');
-            oggoOption.href = '#';
-            oggoOption.style.cssText = 'display: block; padding: 10px 15px; color: #333; text-decoration: none; font-size: 14px; transition: background 0.2s ease; border-bottom: 1px solid #eee;';
-            oggoOption.innerHTML = 'OGGO Data';
-            oggoOption.onmouseover = () => oggoOption.style.background = '#f5f5f5';
-            oggoOption.onmouseout = () => oggoOption.style.background = 'white';
-            oggoOption.onclick = (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                dropdown.style.display = 'none';
-                dropdown.classList.remove('open');
-                btn.style.background = '#688396';
-                launchExport('oggo');
-            };
-
-            const axaOption = document.createElement('a');
-            axaOption.href = '#';
-            axaOption.style.cssText = 'display: block; padding: 10px 15px; color: #333; text-decoration: none; font-size: 14px; transition: background 0.2s ease;';
-            axaOption.innerHTML = 'AXA';
-            axaOption.onmouseover = () => axaOption.style.background = '#f5f5f5';
-            axaOption.onmouseout = () => axaOption.style.background = 'white';
-            axaOption.onclick = (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                dropdown.style.display = 'none';
-                dropdown.classList.remove('open');
-                btn.style.background = '#688396';
-                launchExport('axa');
-            };
-
-            dropdown.appendChild(oggoOption);
-            dropdown.appendChild(axaOption);
-
-            btn.onclick = (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-
-                if (dropdown.style.display === 'none') {
-                    dropdown.style.display = 'block';
-                    dropdown.classList.add('open');
-                    btn.style.background = '#5e7687';
-                } else {
-                    dropdown.style.display = 'none';
-                    dropdown.classList.remove('open');
-                    btn.style.background = '#688396';
-                }
-            };
-
-            document.addEventListener('click', (e) => {
-                if (!container.contains(e.target)) {
-                    dropdown.style.display = 'none';
-                    dropdown.classList.remove('open');
-                    btn.style.background = '#688396';
-                }
-            });
-
-            container.appendChild(btn);
-            container.appendChild(dropdown);
-
-            function launchExport(target) {
-                const originalHTML = btn.innerHTML;
-
-                btn.style.background = '#f0ad4e';
-                btn.innerHTML = '<span class="fa fa-spinner fa-spin" style="margin-right: 6px; color: white;"></span>Export...';
-
-                if (target === 'oggo') {
-                    exportToOggo();
-                } else if (target === 'axa') {
-                    exportToAxa();
-                }
-
-                setTimeout(() => {
-                    btn.style.background = '#5cb85c';
-                    btn.innerHTML = '<span class="fa fa-check" style="margin-right: 6px; color: white;"></span>Lancé !';
-
-                    setTimeout(() => {
-                        btn.style.background = '#688396';
-                        btn.innerHTML = originalHTML;
-                    }, 3000);
-                }, 1000);
+            dropdown.style.cssText = 'position:absolute;inset-block-start:calc(100% + 4px);inset-inline-end:0;display:none;background:var(--mdr-color-surface,#fff);border:1px solid var(--mdr-color-border,#d2dae0);border-radius:var(--mdr-radius-md,8px);padding:4px;box-shadow:0 6px 16px #131f2e24;z-index:101;min-width:132px';
+            function toggle(open) {
+                dropdown.style.display = open ? 'grid' : 'none';
+                btn.setAttribute('aria-expanded',String(open));
             }
-
-            if (clientNameElement) {
-                clientNameElement.appendChild(container);
-            } else {
-                container.style.position = 'fixed';
-                container.style.top = '120px';
-                container.style.right = '20px';
-                container.style.zIndex = '9999';
-                document.body.appendChild(container);
+            for (const [label,action] of [['OGGO Data',exportToOggo],['AXA',exportToAxa]]) {
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.className = 'ui_button';
+                item.style.cssText='justify-content:flex-start;border:0;width:100%';
+                item.textContent = label;
+                item.onclick = event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    toggle(false);
+                    action();
+                };
+                dropdown.append(item);
             }
-
-            console.log('[Export Client] Bouton ajouté');
+            btn.onclick = e => { e.preventDefault(); e.stopPropagation(); toggle(dropdown.style.display === 'none'); };
+            document.addEventListener('click',e=>{ if (!container.contains(e.target)) toggle(false); });
+            container.addEventListener('keydown',e=>{ if (e.key === 'Escape') { toggle(false); btn.focus(); } });
+            container.addEventListener('focusout',e=>{ if (e.relatedTarget && !container.contains(e.relatedTarget)) toggle(false); });
+            container.append(btn,dropdown);
+            title.after(container);
         }
 
         if (document.readyState === 'loading') {
@@ -1508,7 +1453,7 @@
 
                 const adr1Input = document.querySelector('input[name="adr1"]');
                 if (adr1Input && data.adresse) {
-                    adr1Input.value = data.adresse.substring(0, 36);
+                    adr1Input.value = data.adresse;
                     adr1Input.dispatchEvent(new Event('change', { bubbles: true }));
                 }
 
@@ -1530,7 +1475,7 @@
                     paysInput.dispatchEvent(new Event('change', { bubbles: true }));
                 }
 
-                if (data.siret && data.siret.length >= 14) {
+                if (/^\d{14}$/.test(data.siret)) {
                     const s = data.siret.replace(/\s/g, '');
                     const siret1 = document.querySelector('input[name="siret1"]');
                     const siret2 = document.querySelector('input[name="siret2"]');
